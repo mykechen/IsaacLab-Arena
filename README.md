@@ -3,7 +3,7 @@
 Results and notes from my work benchmarking learned robot policies in simulation with
 [Isaac Lab-Arena](https://github.com/isaac-sim/IsaacLab-Arena). The main task is a **Unitree G1 humanoid picking an
 apple off a shelf and placing it on a plate** ("G1 static apple pick-and-place"), evaluated mainly with NVIDIA's
-GR00T N1.7 vision-language-action model and, in progress, compared with the OpenWAM world-action model.
+GR00T N1.7 vision-language-action model, and compared with the OpenWAM world-action model.
 
 This branch holds only this summary and its figures. The code lives on the other branches of this repository
 (see [Code](#code)); the Arena framework itself is NVIDIA's.
@@ -74,20 +74,35 @@ With the warm-up and the stricter on-plate metric, the wide-Mimic model is the c
 *Episodes the built-in check scored as successes although the apple ended against the plate's rim (d = 11–12 cm
 from the plate centre). Correcting for this lowered the held-out result from 82% to 45%.*
 
-### 5. OpenWAM vs GR00T on the same 200 demos — in progress
+### 5. OpenWAM vs GR00T on the same 200 demos
 
-Same data, same camera and joint inputs/outputs, same evaluation; only the model changes.
+Same data, same camera and joint inputs/outputs, same evaluation (10 apple positions × 2 runs × 30 episodes);
+only the model changes.
 
-| | Status / result |
-|---|---|
-| Integration | OpenWAM policy server + Arena client (`mykechen/feature/openwam-policy`); multi-env plumbing tested in sim |
-| Training setup | action expert only (2.6 B params; 5.1 B pretrained video backbone frozen) — full fine-tuning (7.7 B) does not fit on 2 × 48 GB GPUs; 3,000 steps (~44 h) |
-| Inference speed | **4.0–4.3 s per plan** in bf16 on one A6000 (one plan = 0.64 s of robot motion) |
-| Success rates | pending (10-position sweep after training) |
+| | GR00T N1.7 M-wide | OpenWAM (dual expert) |
+|---|---|---|
+| On-plate success, all 10 positions | **473 / 600 (79%)** | **92 / 602 (15%)** |
+| Best / worst position | 57 / 60 (x+9 cm, held out) / 20 / 60 (y−8 cm, held out) | 26 / 60 (x+4 cm) / 0 / 60 (x+9 cm, held out) |
+| Inference time per call (median, one A6000, bf16) | **0.11 s** for 0.80 s of motion | **5.8 s** for 0.64 s of motion |
+| Compute per second of robot motion | 0.14 s (faster than real time) | ~9 s (~9× slower than real time) |
+| Wall time for the 600 episodes | ~1 h | ~10 h |
 
-Notable integration findings: the released pretrained weights use different parameter names than the action model,
-and the loader silently skipped 96% of them with only a warning; the default config ran the video encoder on the
-CPU at inference, which made a single plan take minutes.
+How the OpenWAM model was trained, and why the first version failed:
+
+- OpenWAM first imagines the next video frames, then reads the robot's actions off that imagined video. In training,
+  the action part is shown the *real* future video.
+- Full fine-tuning (7.7 B parameters) does not fit on 2 × 48 GB GPUs. So I first trained only the action expert
+  (2.6 B params, 3,000 steps) with the pretrained video backbone frozen. Its training error was near zero, but in
+  simulation it put the apple on the plate only **0–2 / 30** times (checkpoints at 1k / 2k / 3k steps).
+- The cause: given the real future, its action error was 0.005. Given its own imagined future, the error was 0.22, no
+  better than standing still (0.21). The frozen video part had never seen the G1, so it imagined a useless future.
+- Fix within the memory limit: I retrained the **last 10 of the 30 video blocks** on G1 video, with the action expert
+  frozen. After 1,200 steps the model reached 6 / 30 at the default position. Training further (3,400 steps) did not
+  improve it in simulation (0 / 30 and 5 / 30), although the offline action error kept falling (0.09 → 0.03).
+  That offline error was measured on training demos, so it rewarded memorising.
+
+This is OpenWAM as it can be trained on this hardware, not the full published recipe. Its failures look the same at
+every position: it reaches the apple, misses or knocks it, then carries an empty hand to the plate.
 
 ## Lessons
 
@@ -95,6 +110,8 @@ CPU at inference, which made a single plan take minutes.
 - Verify a suspected cause in the data before acting on it; change one variable at a time.
 - Check what a metric actually measures (the rim false positive), and watch the videos.
 - "It runs" is not "it's right": read the load reports and warnings of every training start.
+- A near-zero training loss can hide a train/test mismatch: compare the error with the real input against the error
+  with the model's own input (OpenWAM's imagined video), and pick checkpoints in simulation, not on training data.
 
 ## Code
 
