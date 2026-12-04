@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import gymnasium as gym
 import numpy as np
+import time
 import torch
 from abc import ABC, abstractmethod
 from typing import Any
@@ -103,6 +104,8 @@ class Pi0RemotePolicy(PolicyBase[Pi0RemotePolicyCfg]):
         self._cached_action_chunks: list[np.ndarray | None] | None = None
         self._next_chunk_steps: list[int] | None = None
         self.task_description: str | None = None
+        self.request_wall_s: list[float] = []
+        """Wall time of every server request (one per env per chunk), for latency reporting."""
 
     def get_action(self, env: gym.Env, observation: dict[str, Any]) -> torch.Tensor:
         assert self.task_description, (
@@ -145,6 +148,12 @@ class Pi0RemotePolicy(PolicyBase[Pi0RemotePolicyCfg]):
         Does NOT stop the openpi server process that runs in a separate
         container (or machine) and outlives this client.
         """
+        if self.request_wall_s:
+            ms = np.asarray(self.request_wall_s) * 1e3
+            print(
+                f"[Pi0RemotePolicy] {ms.size} requests: median {np.median(ms):.1f} ms, p95"
+                f" {np.percentile(ms, 95):.1f} ms"
+            )
         _close_websocket_best_effort(self._websocket_client)
         self._websocket_client = None
 
@@ -161,7 +170,9 @@ class Pi0RemotePolicy(PolicyBase[Pi0RemotePolicyCfg]):
     def _fetch_action_chunk(self, observation: dict[str, Any], env_id: int) -> np.ndarray:
         extracted = self._openpi_embodiment_adapter.extract(observation, env_id)
         request = self._openpi_embodiment_adapter.pack_request(extracted, self.task_description)
+        began = time.perf_counter()
         response = self._call_server_with_retry(request)
+        self.request_wall_s.append(time.perf_counter() - began)
 
         chunk = np.asarray(response["actions"])
         assert (
