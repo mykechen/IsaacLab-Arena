@@ -47,6 +47,10 @@ class Pi0EmbodimentAdapter(ABC):
     def pack_request(self, extracted: Any, language_instruction: str) -> dict[str, Any]:
         """Build the wire-format request payload openpi server expects."""
 
+    def to_sim_actions(self, chunk: np.ndarray) -> np.ndarray:
+        """Map a server action chunk ``(H, action_dim)`` to Arena actions; identity unless the layouts differ."""
+        return chunk
+
 
 @register_policy
 class Pi0RemotePolicy(PolicyBase[Pi0RemotePolicyCfg]):
@@ -166,7 +170,9 @@ class Pi0RemotePolicy(PolicyBase[Pi0RemotePolicyCfg]):
         assert (
             chunk.shape[0] >= self._open_loop_horizon
         ), f"Server returned horizon {chunk.shape[0]} < configured open_loop_horizon {self._open_loop_horizon}"
-        return chunk[: self._open_loop_horizon].astype(np.float32, copy=True)
+        return self._openpi_embodiment_adapter.to_sim_actions(chunk[: self._open_loop_horizon]).astype(
+            np.float32, copy=True
+        )
 
     def _call_server_with_retry(self, server_request: dict[str, Any]) -> dict[str, Any]:
         """Send the request, reconnecting up to ``MAX_RECONNECT_ATTEMPTS`` times.
@@ -234,4 +240,8 @@ def _resolve_openpi_embodiment_adapter(key: str) -> Pi0EmbodimentAdapter:
         from isaaclab_arena_openpi.policy.droid_adapter import Pi0DroidAdapter
 
         return Pi0DroidAdapter()
-    raise ValueError(f"Unknown openpi_embodiment_adapter {key!r}; expected 'droid'")
+    if key == "g1":
+        from isaaclab_arena_openpi.policy.g1_adapter import Pi0G1Adapter
+
+        return Pi0G1Adapter()
+    raise ValueError(f"Unknown openpi_embodiment_adapter {key!r}; expected 'droid' or 'g1'")
