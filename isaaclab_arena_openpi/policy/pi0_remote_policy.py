@@ -20,6 +20,9 @@ from isaaclab_arena.policy.policy_base import PolicyBase
 from isaaclab_arena_openpi.policy.pi0_remote_config import MAX_RECONNECT_ATTEMPTS, Pi0RemotePolicyCfg
 from isaaclab_arena_openpi.policy.websocket_client import WebsocketClientPolicy
 
+LATENCY_REPORT_EVERY = 100
+"""Print the running request-latency summary every this many server requests (the sim may exit without close())."""
+
 
 class Pi0EmbodimentAdapter(ABC):
     """Translates between arena's gym observation dict and the openpi wire
@@ -148,14 +151,18 @@ class Pi0RemotePolicy(PolicyBase[Pi0RemotePolicyCfg]):
         Does NOT stop the openpi server process that runs in a separate
         container (or machine) and outlives this client.
         """
+        self._print_latency()
+        _close_websocket_best_effort(self._websocket_client)
+        self._websocket_client = None
+
+    def _print_latency(self) -> None:
+        """Print the median and p95 wall time of all server requests so far."""
         if self.request_wall_s:
             ms = np.asarray(self.request_wall_s) * 1e3
             print(
                 f"[Pi0RemotePolicy] {ms.size} requests: median {np.median(ms):.1f} ms, p95"
                 f" {np.percentile(ms, 95):.1f} ms"
             )
-        _close_websocket_best_effort(self._websocket_client)
-        self._websocket_client = None
 
     def _maybe_init_per_env_state(self, num_envs: int) -> None:
         if self._cached_action_chunks is None:
@@ -173,6 +180,8 @@ class Pi0RemotePolicy(PolicyBase[Pi0RemotePolicyCfg]):
         began = time.perf_counter()
         response = self._call_server_with_retry(request)
         self.request_wall_s.append(time.perf_counter() - began)
+        if len(self.request_wall_s) % LATENCY_REPORT_EVERY == 0:
+            self._print_latency()
 
         chunk = np.asarray(response["actions"])
         assert (

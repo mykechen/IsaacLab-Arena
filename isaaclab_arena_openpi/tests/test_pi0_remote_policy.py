@@ -123,6 +123,19 @@ def test_close_is_idempotent(make_policy):
     policy.close()  # second call must not raise
 
 
+def test_latency_summary_printed_every_n_requests(make_policy, monkeypatch, capsys):
+    """A running latency summary is printed every LATENCY_REPORT_EVERY requests (the runner never calls close())."""
+    from isaaclab_arena_openpi.policy import pi0_remote_policy
+
+    monkeypatch.setattr(pi0_remote_policy, "LATENCY_REPORT_EVERY", 2)
+    policy = make_policy()
+    policy.set_task_description("pick up the block")
+    for _ in range(2):
+        policy.reset()
+        policy.get_action(_fake_env(num_envs=1), _fake_observation())
+    assert "[Pi0RemotePolicy] 2 requests: median" in capsys.readouterr().out
+
+
 def test_get_action_caches_chunk_and_advances_index(make_policy):
     """Two consecutive get_action calls replay rows 0 and 1 from one fetched chunk."""
     policy = make_policy()
