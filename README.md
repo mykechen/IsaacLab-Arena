@@ -3,7 +3,8 @@
 Results and notes from my work benchmarking learned robot policies in simulation with
 [Isaac Lab-Arena](https://github.com/isaac-sim/IsaacLab-Arena). The main task is a **Unitree G1 humanoid picking an
 apple off a shelf and placing it on a plate** ("G1 static apple pick-and-place"), evaluated mainly with NVIDIA's
-GR00T N1.7 vision-language-action model, and compared with the OpenWAM world-action model.
+GR00T N1.7 vision-language-action model, and compared with the OpenWAM world-action model and Physical Intelligence's
+pi0.5.
 
 This branch holds only this summary and its figures. The code lives on the other branches of this repository
 (see [Code](#code)); the Arena framework itself is NVIDIA's.
@@ -104,6 +105,42 @@ How the OpenWAM model was trained, and why the first version failed:
 This is OpenWAM as it can be trained on this hardware, not the full published recipe. Its failures look the same at
 every position: it reaches the apple, misses or knocks it, then carries an empty hand to the plate.
 
+### 6. pi0.5 vs GR00T on the same 200 demos
+
+Same 200 demos, inputs (head camera + joint state), 31 upper-body joint targets in 40-step chunks, and evaluation.
+pi0.5 was fine-tuned with openpi from `pi05_base` using LoRA for 10,000 steps (about 18 h on one A6000; the planned
+30,000 steps would have taken 55 h).
+
+| | GR00T N1.7 M-wide | pi0.5 (LoRA, 10k steps) |
+|---|---|---|
+| On-plate success, all 10 positions | **473 / 600 (79%)** | **361 / 600 (60%)** |
+| y−8 cm (held out, hardest) | 20 / 60 | **35 / 60** |
+| y+2 cm | **44 / 60** | 19 / 60 |
+| Missed grasps / reached for the wrong spot | 10 / 29 | 48 / 93 |
+| Inference time per call (median) | 0.11 s, 5 robots batched | 0.14 s, 1 robot per call |
+
+GR00T is ahead overall; pi0.5 is clearly better only at the hardest held-out position. Its failures are mostly missed
+grasps and reaching where the apple used to be. This is a light fine-tune (LoRA, one third of the planned steps), so
+361 is a lower bound for pi0.5 on this task.
+
+### 7. Training on the policy's own attempts, with and without pi0.7-style quality labels
+
+pi0.7 keeps failed attempts in its training data and labels each one ("Quality", "Mistake"), then asks for high quality
+at test time. I tried a simple version: GR00T retrained on the 200 demos plus 1,200 of its own logged test attempts
+(939 on plate, 88 on the rim, 173 failed), same recipe as M-wide.
+
+| Model | Training text | Test instruction | On plate / 600 |
+|---|---|---|---|
+| A: M-wide | demos only | plain | **473** |
+| B | + own attempts, no labels | plain | 463 |
+| C | + own attempts, "Quality: 5/3/1. Mistake: false/true." (15% dropped) | "Quality: 5. Mistake: false." | 431 |
+| C | same | plain | 410 |
+
+Adding the policy's own attempts did not help (B is within noise of A). The labels made it worse (C is 5 points
+below B). The "Quality: 5" instruction does help C a little (431 vs 410), so the model reads the labels; the loss comes
+from training on them. My version labelled whole attempts and used no classifier-free guidance, unlike pi0.7, so this
+does not rule out the method. Each model was trained once; gaps under about 4 points are within noise.
+
 ## Lessons
 
 - No conclusions below ~30 episodes; three claims were overturned at n ≤ 10.
@@ -112,6 +149,7 @@ every position: it reaches the apple, misses or knocks it, then carries an empty
 - "It runs" is not "it's right": read the load reports and warnings of every training start.
 - A near-zero training loss can hide a train/test mismatch: compare the error with the real input against the error
   with the model's own input (OpenWAM's imagined video), and pick checkpoints in simulation, not on training data.
+- More data is not automatically better: the policy's own attempts added nothing, and coarse quality labels hurt.
 
 ## Code
 
@@ -121,6 +159,7 @@ every position: it reaches the apple, misses or knocks it, then carries an empty
 | `mykechen/feature/g1-static-apple-mimic` | Isaac Lab Mimic config and tooling for the G1 apple task |
 | `mykechen/feature/g1-static-apple-recovery` | recovery-demo (push + re-grasp) generation |
 | `mykechen/feature/openwam-policy` | OpenWAM remote-policy client for the G1 |
+| `mykechen/feature/pi05-g1-policy` | openpi (pi0.5) G1 adapter and request-latency logging |
 | `mykechen/wip/forced-failure-eval` | work in progress, untested |
 | `mykechen/archive/droid-mug-experiments-2026-09` | earlier Franka/DROID mug benchmark (reference) |
 
