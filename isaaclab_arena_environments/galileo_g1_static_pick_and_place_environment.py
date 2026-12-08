@@ -18,6 +18,9 @@ HOMIE behaviour. The other differences from the locomanip env are:
 2. The apple's spawn pose is configured through ``APPLE_SPAWN_XY_RANGE_M`` (XY only);
    the branch sets that range to zero for deterministic demos. The destination plate
    stays at a fixed pose so the place target is identical across episodes.
+3. ``layout_area`` (opt-in) instead randomizes both apple and plate at every reset inside a
+   measured area, keeping the apple left of the plate with a minimum gap (see
+   ``mdp/galileo_g1_static_pick_and_place/layout.py``).
 """
 
 from __future__ import annotations
@@ -168,10 +171,37 @@ class GalileoG1StaticPickAndPlaceEnvironmentCfg(ArenaEnvironmentCfg):
     """Fixed X shift of the destination's spawn pose from the tuned pose, in metres (+X = away from robot)."""
     plate_offset_y_m: float = 0.0
     """Fixed Y shift of the destination's spawn pose from the tuned pose, in metres (+Y = toward the apple)."""
+    layout_area: str | None = None
+    """Randomize apple AND plate XY at every reset inside a named area ("stage1" or "full", see
+    ``mdp/galileo_g1_static_pick_and_place/layout.py``), left-only: apple Y > plate Y with a minimum gap.
+    Replaces the offsets and ``apple_xy_range_m`` (which must stay at their defaults). None = fixed layout."""
+    layout_min_gap_m: float | None = None
+    """With ``layout_area``: minimum apple-plate centre distance in metres (None = 0.125)."""
     mimic_recovery: bool = False
     """With --mimic: annotate/generate push-and-re-grasp demos (failed grasp -> re-grasp -> place)."""
     mimic_seed: int | None = None
     """With --mimic: seed for data generation (None keeps the shared default of 1)."""
+
+    def __post_init__(self):
+        if self.layout_area is None:
+            assert self.layout_min_gap_m is None, "layout_min_gap_m only applies with layout_area"
+            return
+        from isaaclab_arena_environments.mdp.galileo_g1_static_pick_and_place.layout import LAYOUT_AREAS
+
+        assert (
+            self.layout_area in LAYOUT_AREAS
+        ), f"layout_area must be one of {sorted(LAYOUT_AREAS)}, got {self.layout_area!r}"
+        fixed_layout_args = (
+            self.apple_xy_range_m,
+            self.apple_offset_x_m,
+            self.apple_offset_y_m,
+            self.plate_offset_x_m,
+            self.plate_offset_y_m,
+        )
+        assert all(
+            v == 0.0 for v in fixed_layout_args
+        ), "layout_area replaces apple_xy_range_m and the apple/plate offsets; leave those at 0"
+        assert self.layout_min_gap_m is None or self.layout_min_gap_m > 0.0, "layout_min_gap_m must be positive"
 
 
 @register_environment
@@ -195,6 +225,10 @@ class GalileoG1StaticPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG1St
         from isaaclab_arena.scene.scene import Scene
         from isaaclab_arena.tasks.pick_and_place_task import PickAndPlaceTask
         from isaaclab_arena.utils.pose import Pose, PoseRange
+        from isaaclab_arena_environments.mdp.galileo_g1_static_pick_and_place.layout import (
+            LAYOUT_MIN_GAP_M,
+            randomize_left_only_layout,
+        )
         from isaaclab_arena_environments.mdp.galileo_g1_static_pick_and_place.mimic import (
             G1StaticPickPlaceMimicEnv,
             G1StaticPickPlaceMimicEnvCfg,
@@ -295,6 +329,9 @@ class GalileoG1StaticPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG1St
             )
         )
 
+        # cfg.layout_area is validated in GalileoG1StaticPickAndPlaceEnvironmentCfg.__post_init__.
+        layout_min_gap_m = LAYOUT_MIN_GAP_M if cfg.layout_min_gap_m is None else cfg.layout_min_gap_m
+
         task_description = cfg.task_description
 
         def env_cfg_callback(env_cfg):
@@ -308,6 +345,21 @@ class GalileoG1StaticPickAndPlaceEnvironment(ArenaEnvironmentFactory[GalileoG1St
                 mode="prestartup",
                 params={"prim_relative_paths": _BACKGROUND_PRIMS_TO_DEACTIVATE},
             )
+            if cfg.layout_area is not None:
+                # Added after the per-object reset events (the scene's events are composed before this
+                # callback runs), so this overwrites their fixed default poses at every reset.
+                env_cfg.events.randomize_static_pick_place_layout = EventTermCfg(
+                    func=randomize_left_only_layout,
+                    mode="reset",
+                    params={
+                        "apple_name": pick_up_object.name,
+                        "plate_name": destination.name,
+                        "area_name": cfg.layout_area,
+                        "min_gap_m": layout_min_gap_m,
+                        "apple_z": pick_up_object_z,
+                        "plate_z": _shelf_spawn_z(cfg.destination),
+                    },
+                )
             # The GR00T policy consumes camera observations. Force one RTX sensor
             # refresh after reset so the next policy query does not see the
             # previous episode's final rendered frame.
