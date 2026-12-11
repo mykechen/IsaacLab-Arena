@@ -4,7 +4,8 @@ Results and notes from my work benchmarking learned robot policies in simulation
 [Isaac Lab-Arena](https://github.com/isaac-sim/IsaacLab-Arena). The main task is a **Unitree G1 humanoid picking an
 apple off a shelf and placing it on a plate** ("G1 static apple pick-and-place"), evaluated mainly with NVIDIA's
 GR00T N1.7 vision-language-action model, and compared with the OpenWAM world-action model and Physical Intelligence's
-pi0.5.
+pi0.5. The later sections cover how reliable these measurements are and what happens when the apple and plate start
+in places the robot has never seen.
 
 This branch holds only this summary and its figures. The code lives on the other branches of this repository
 (see [Code](#code)); the Arena framework itself is NVIDIA's.
@@ -18,8 +19,11 @@ Every number below is a closed-loop success rate in Arena simulation. The protoc
 - **Apple-position sweep**: the apple is moved from its default spot (±2 to ±6 cm toward/away from the plate and the
   robot, plus two held-out positions outside the training range); plate and robot stay fixed.
 - **Physics warm-up** (100 steps) before the first episode, which removes a large first-episode penalty (below).
-- **On-plate success**: the built-in success check also fires when the apple rests against the plate's rim, so I
-  report *scored success AND final apple–plate distance < 8 cm*.
+- **Placement check instead of the built-in success flag**: the built-in check ends a try the moment the apple
+  touches the plate. It counts apples left against the rim, and it cuts off tries where the robot is still lowering
+  the apple. Sections 1-7 report *on-plate* success (scored success AND final apple–plate distance < 8 cm).
+  Sections 8-9 also count tries cut off mid-placement (the hand still holds the apple and is moving it onto the plate
+  when the try ends). On the standard apple-position test this changes results by at most 2 points.
 - Logged robot/apple state trajectories for failure classification, and the failure videos are watched.
 
 ## Results
@@ -141,6 +145,61 @@ below B). The "Quality: 5" instruction does help C a little (431 vs 410), so the
 from training on them. My version labelled whole attempts and used no classifier-free guidance, unlike pi0.7, so this
 does not rule out the method. Each model was trained once; gaps under about 4 points are within noise.
 
+### 8. Measuring reliably: retraining noise and rim cases
+
+**Retraining the same recipe gives a different robot.** I trained the M-wide recipe five times, changing only the
+random seed, and tested each run on the same 600 tries (10 apple positions × 60).
+
+![retraining spread](figures/retrain_spread.png)
+
+- The five runs scored **76-85%** (474, 499, 507, 454, 481 / 600; SD ≈ 21 tries, about twice what chance between
+  tries alone gives).
+- So a single new model has to reach about **88%** (a gain of about 7 points) before it counts as better. Single
+  positions swing by up to 25 points between runs, so position-by-position comparisons of single models are noise.
+
+**Rim cases are not all failures.** I split every try the built-in check calls a success but where the apple ends
+10-13 cm from the plate centre (touching the rim; the plate is 15 cm across), using the logged hand position:
+
+![rim cases split](figures/rim_cases_split.png)
+
+- *Cut off while placing*: the hand still holds the apple and is moving it toward the plate centre. On moved-plate
+  layouts this is two thirds to three quarters of rim cases. I count these as successes (this assumes the placement
+  would have finished; a success check that waits for the release would confirm it).
+- *Let go on the rim* and *nudged into the rim without a lift* stay failures. The built-in flag overcounts by 5-8
+  points for every model.
+
+### 9. Randomizing where the apple and plate start
+
+M-wide only ever saw the plate in one spot. I added a scene option that draws new apple and plate positions at every
+reset (`--layout_area stage1|full`: about half of, or all of, the table the robot can see and reach; branch
+`mykechen/feature/g1-random-layout`), generated 200 Mimic demos on it, and tested on **10 new layouts drawn at random
+once, before testing any model**: 5 inside the half-table area (In-1 to In-5), 5 outside it (Out-1 to Out-5).
+
+![layout map](figures/layout_map.png)
+
+| Model | Original setup (600 tries) | 10 new layouts (600 tries) |
+|---|---|---|
+| M-wide baseline (5 runs; 3 on new layouts) | 76-85% | 5-8% |
+| Random layouts, half table (2 runs) | 59%, 78% | **60%, 60%** |
+| Random layouts, whole table (1 run) | 67% | **75%** |
+| Half table, rim-case demos removed (1 run) | 79% | 58% |
+| pi0.5 (trained on M-wide's data) | 61% | 9% |
+
+![random layouts summary](figures/random_layouts_summary.png)
+
+- Random-layout training works on new layouts: **5-8% → 60%**. Inside their training area the half-table models
+  succeed 87-100% of the time; the baseline and pi0.5 only succeed at the layout closest to the original.
+- Whole-table training adds the outer layouts (59% outside the half-table area vs 26-29%), reaching 75% overall.
+- The cost is at the original setup (59% and 78% vs 76-85%). The original plate spot lies just outside the half-table
+  area, but that does not explain the loss: the whole-table model trained around that spot and still fails there
+  the same way (the hand closes beside the apple without lifting it). The cause is still open.
+- The whole-table model's low scores with the apple 6-8 cm toward the plate are mostly nudges: the apple starts
+  13-15 cm from the plate centre, the hand pushes it into the rim, and the try ends before any lift.
+- Removing the 29 rim-case demos from the training data changed little (58% vs 60% on new layouts), so they were not
+  causing the rim cases.
+- Every VR demo moves the apple right to left, and Mimic cannot reverse that (3% of attempts work), so no layout puts
+  the apple to the right of the plate. The new layouts cover half of the possible arrangements.
+
 ## Lessons
 
 - No conclusions below ~30 episodes; three claims were overturned at n ≤ 10.
@@ -150,6 +209,9 @@ does not rule out the method. Each model was trained once; gaps under about 4 po
 - A near-zero training loss can hide a train/test mismatch: compare the error with the real input against the error
   with the model's own input (OpenWAM's imagined video), and pick checkpoints in simulation, not on training data.
 - More data is not automatically better: the policy's own attempts added nothing, and coarse quality labels hurt.
+- A success check can be wrong in both directions: it counted apples left on the rim and cut off placements that were
+  still in progress. Split the borderline cases with logged state before trusting either number.
+- Retrain the same recipe a few times before claiming a small gain: five seeds spanned 9 points.
 
 ## Code
 
@@ -160,6 +222,7 @@ does not rule out the method. Each model was trained once; gaps under about 4 po
 | `mykechen/feature/g1-static-apple-recovery` | recovery-demo (push + re-grasp) generation |
 | `mykechen/feature/openwam-policy` | OpenWAM remote-policy client for the G1 |
 | `mykechen/feature/pi05-g1-policy` | openpi (pi0.5) G1 adapter and request-latency logging |
+| `mykechen/feature/g1-random-layout` | randomized apple + plate layout option (`--layout_area stage1\|full`); contains the robustness, Mimic and recovery branches |
 | `mykechen/wip/forced-failure-eval` | work in progress, untested |
 | `mykechen/archive/droid-mug-experiments-2026-09` | earlier Franka/DROID mug benchmark (reference) |
 
